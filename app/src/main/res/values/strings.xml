@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">女性人脸抽帧器</string>
+    <string name="title">只取女人的脸</string>
+    <string name="subtitle">丢一个视频进来 → 按可调步长抽帧 → 检测人脸 → 只裁人脸矩形 → 判定女性 → 输出一堆 JPG</string>
+    <string name="pick_video">选择视频</string>
+    <string name="settings_title">可调参数</string>
+    <string name="hint_step">抽帧步长：每隔 N 帧取 1 帧（1=真逐帧，10=默认，30≈每秒1帧）</string>
+    <string name="hint_max">最多处理帧数，0=不限制（先试跑用 100）</string>
+    <string name="hint_threshold">女性概率阈值 0~1（默认 0.50，调高更严格）</string>
+    <string name="hint_padding">人脸框外扩比例 0~1（默认 0 = 严格只取人脸矩形）</string>
+    <string name="hint_minface">丢弃小于该像素的人脸框（默认 40）</string>
+    <string name="hint_quality">JPEG 质量 1~100（默认 90）</string>
+    <string name="hint_index">模型输出为 [Male, Female]，女性=下标 1（勾选）；若判定反了请取消勾选</string>
+    <string name="start">开始抽帧</string>
+    <string name="stop">停止</string>
+    <string name="status_idle">待命</string>
+</resources>
