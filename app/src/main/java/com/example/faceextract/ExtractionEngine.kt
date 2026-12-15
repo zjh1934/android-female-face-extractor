@@ -192,35 +192,37 @@ object ExtractionEngine {
         name: String,
         albumPath: String,
         quality: Int
-    ): Boolean = try {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, albumPath)
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            } else {
-                val dir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "FaceOnlyExtractor/${albumPath.substringAfterLast('/')}"
-                )
-                dir.mkdirs()
-                put(MediaStore.Images.Media.DATA, File(dir, name).absolutePath)
+    ): Boolean {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, albumPath)
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                } else {
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "FaceOnlyExtractor/${albumPath.substringAfterLast('/')}"
+                    )
+                    dir.mkdirs()
+                    put(MediaStore.Images.Media.DATA, File(dir, name).absolutePath)
+                }
             }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            val ok = resolver.openOutputStream(uri)?.use {
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
+            } ?: false
+            if (Build.VERSION.SDK_INT >= 29) {
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            }
+            ok
+        } catch (_: Throwable) {
+            false
         }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return false
-        val ok = resolver.openOutputStream(uri)?.use {
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
-        } ?: false
-        if (Build.VERSION.SDK_INT >= 29) {
-            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
-        }
-        ok
-    } catch (_: Throwable) {
-        false
     }
 
     private fun saveToFallback(dir: File, name: String, bmp: Bitmap, quality: Int): Boolean = try {
