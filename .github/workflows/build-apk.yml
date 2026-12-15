@@ -33,7 +33,26 @@ jobs:
       - name: Assemble debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set +e
+          ./gradlew assembleDebug --no-daemon --stacktrace > gradle-build.log 2>&1
+          rc=$?
+          cat gradle-build.log
+          if [ $rc -ne 0 ]; then
+            grep -E "(^e: |^FAILURE|^\* What went wrong|^Caused by:|error:)" gradle-build.log | tail -30 | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit $rc
+
+      - name: Report build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          log = open('gradle-build.log', errors='replace').read()[-50000:]
+          json.dump({"body": "```\n" + log + "\n```"}, open('comment.json', 'w'))
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --input comment.json || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
