@@ -1,13 +1,9 @@
 package com.example.faceextract
 
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -16,30 +12,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class Progress(
-    val processed: Int,
-    val total: Int,
-    val faces: Int,
-    val saved: Int
-)
+data class Progress(val processed: Int, val total: Int, val faces: Int, val saved: Int)
 
 data class ExtractStats(
     val processed: Int,
     val faces: Int,
     val saved: Int,
     val elapsedMs: Long,
-    val outputPath: String
+    val outputPath: String,
+    val diagnostic: String,
+    val runId: String
 )
 
 /**
- * The whole pipeline, on-device and offline:
- * video -> frame (sampled) -> ML Kit face boxes -> tight face crop
- * -> TFLite gender prob -> keep only female -> one JPEG per face.
+ * video -> frame (sampled, full resolution) -> ML Kit face boxes -> tight/expanded face crop
+ * -> TFLite gender prob -> keep only female -> one PNG/JPEG per face.
+ * Every completed frame advances an atomic checkpoint so a cancelled/crashed run can resume.
  */
 object ExtractionEngine {
 
@@ -47,66 +39,111 @@ object ExtractionEngine {
         context: Context,
         videoUri: Uri,
         cfg: ExtractConfig,
-        onProgress: suspend (Progress) -> Unit
+        treeUri: Uri?,
+        resume: Boolean,
+        onProgress: suspend (Progress) -> Unit,
+        onLog: suspend (String) -> Unit
     ): ExtractStats {
         cfg.validate()
         val app = context.applicationContext
-        val dirName = "faces_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val albumPath = "${Environment.DIRECTORY_PICTURES}/FaceOnlyExtractor/$dirName"
-        val fallbackDir = File(
-            app.getExternalFilesDir(Environment.DIRECTORY_PICTURES),
-            "FaceOnlyExtractor/$dirName"
-        ).apply { mkdirs() }
+        val uriStr = videoUri.toString()
+        val sig = cfg.signature(uriStr)
 
-        var processed = 0
-        var faces = 0
-        var saved = 0
-        var usedFallback = false
-        var planned = 0
+        val old = CheckpointStore.latestUnfinished(app)
+        val usable = resume && old != null && old.configSig == sig &&
+            old.mode == cfg.mode.name &&
+            (cfg.mode != OutputMode.CUSTOM || old.treeUri == (treeUri?.toString() ?: ""))
+        val runId = if (usable) old!!.runId
+            else "faces_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+        val sink = OutputSink(app, cfg, treeUri, runId)
+        if (!sink.ensure()) error("输出目录不可用：${sink.displayPath}")
+
+        suspend fun log(s: String) { withContext(Dispatchers.Main) { onLog(s) } }
+
+        var processed = if (usable) old.processed else 0
+        var faces = if (usable) old.faces else 0
+        var saved = if (usable) old.saved else 0
+        val startSample = if (usable) old.nextSample else 0
         val start = System.currentTimeMillis()
+
+        log(if (usable) "断点续跑：从第 $startSample 个抽样继续（已完成 $processed 帧）" else "新建任务：$runId")
+
+        val source: FrameSource = if (cfg.highQualityDecode) {
+            try {
+                CodecFrameSource(app, videoUri).also { log("解码：MediaCodec 原始分辨率") }
+            } catch (t: Throwable) {
+                log("MediaCodec 不可用（${t.message}），回退 MediaMetadataRetriever")
+                MetadataFrameSource(app, videoUri)
+            }
+        } else {
+            MetadataFrameSource(app, videoUri).also { log("解码：MediaMetadataRetriever / ARGB_8888") }
+        }
 
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-            .setMinFaceSize(0.08f)
+            .setMinFaceSize(0.06f)
             .build()
         val detector = FaceDetection.getClient(options)
         val classifier = GenderClassifier(app)
-        val extractor = FrameExtractor(app, videoUri)
+
+        val step = cfg.frameStep.coerceAtLeast(1)
+        val limit = if (cfg.maxFrames > 0) cfg.maxFrames else Int.MAX_VALUE
+        val total = source.totalFrames
+        val estimated = if (total > 0) total
+            else (source.durationMs / 1000f * source.estimatedFps).toLong().coerceAtLeast(0)
+        val plannedSamples = if (estimated > 0) ((estimated + step - 1) / step).toInt() else limit
+        val planned = if (limit != Int.MAX_VALUE) minOf(plannedSamples, limit) else plannedSamples
+        val endSample = if (planned > 0) planned else Int.MAX_VALUE
+        val timeFallback = total == 0L && !cfg.highQualityDecode
+
+        var firstFrameLogged = false
+        var diagnostic = ""
+
+        suspend fun saveCheckpoint(next: Int, completed: Boolean = false) {
+            CheckpointStore.save(app, TaskState(
+                runId, uriStr, sig, cfg.mode.name, treeUri?.toString() ?: "",
+                next, processed, faces, saved, completed, System.currentTimeMillis()
+            ))
+        }
 
         suspend fun handleFrame(bmp: Bitmap, frameNo: Int) {
             processed++
+            if (!firstFrameLogged) {
+                firstFrameLogged = true
+                diagnostic = source.diagnostic()
+                log(diagnostic)
+            }
             val detected = try {
                 Tasks.await(detector.process(InputImage.fromBitmap(bmp, 0)))
-            } catch (_: Throwable) {
-                emptyList()
-            }
+            } catch (_: Throwable) { emptyList() }
             for ((faceIdx, face) in detected.withIndex()) {
-                faces++
                 val box = face.boundingBox
                 if (box.width() < cfg.minFacePx || box.height() < cfg.minFacePx) continue
                 val rect = cropRect(box, bmp.width, bmp.height, cfg.paddingRatio)
-                val faceBmp = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width(), rect.height())
+                var faceBmp = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width(), rect.height())
+                if (cfg.targetFacePx > 0) {
+                    val short = minOf(faceBmp.width, faceBmp.height)
+                    if (short > 0 && short != cfg.targetFacePx) {
+                        val k = cfg.targetFacePx.toFloat() / short
+                        val nw = (faceBmp.width * k).toInt().coerceAtLeast(1)
+                        val nh = (faceBmp.height * k).toInt().coerceAtLeast(1)
+                        val scaled = Bitmap.createScaledBitmap(faceBmp, nw, nh, true)
+                        if (scaled !== faceBmp) { faceBmp.recycle(); faceBmp = scaled }
+                    }
+                }
                 val female = try {
                     classifier.probabilities(faceBmp)[cfg.femaleIndex]
-                } catch (_: Throwable) {
-                    0f
-                }
+                } catch (_: Throwable) { 0f }
                 if (female >= cfg.femaleThreshold) {
-                    val name = String.format(
-                        Locale.US, "f%06d_%d_f%.2f.jpg", frameNo, faceIdx, female
-                    )
-                    val ok = saveToMediaStore(app, faceBmp, name, albumPath, cfg.jpegQuality)
-                    if (ok) {
-                        saved++
-                    } else if (saveToFallback(fallbackDir, name, faceBmp, cfg.jpegQuality)) {
-                        saved++
-                        usedFallback = true
-                    }
+                    val base = String.format(Locale.US, "f%06d_%d_f%.2f", frameNo, faceIdx, female)
+                    if (sink.write(base, faceBmp)) saved++
                 }
                 faceBmp.recycle()
             }
+            if (processed == 1) log("首帧人脸裁切尺寸示例见输出文件；小于 ${cfg.minFacePx}px 的框已丢弃")
             bmp.recycle()
             if (processed == 1 || processed % 5 == 0) {
                 withContext(Dispatchers.Main) {
@@ -115,64 +152,55 @@ object ExtractionEngine {
             }
         }
 
+        var lastSample = startSample
         try {
-            val step = cfg.frameStep.coerceAtLeast(1)
-            val limit = if (cfg.maxFrames > 0) cfg.maxFrames else Int.MAX_VALUE
-            val total = extractor.totalFrames
-            planned = if (total > 0) {
-                val p = ((total + step - 1) / step).toInt()
-                if (limit != Int.MAX_VALUE) minOf(p, limit) else p
-            } else {
-                if (limit != Int.MAX_VALUE) limit else 0
-            }
-
-            if (total > 0) {
-                var idx = 0L
-                var failures = 0
-                while (idx < total && processed < limit) {
+            if (timeFallback) {
+                val intervalUs = (1_000_000.0 / source.estimatedFps).toLong() * step
+                val endUs = if (source.durationMs > 0) source.durationMs * 1000L else Long.MAX_VALUE / 4
+                var sample = startSample
+                while (sample < endSample) {
                     currentCoroutineContext().ensureActive()
-                    val bmp = extractor.frameAtIndex(idx.toInt())
+                    val t = sample.toLong() * intervalUs
+                    if (t >= endUs) break
+                    val bmp = source.frameAtTime(t) ?: break
+                    handleFrame(bmp, (t / intervalUs.coerceAtLeast(1)).toInt())
+                    lastSample = sample + 1
+                    saveCheckpoint(lastSample)
+                    sample++
+                }
+            } else {
+                var sample = startSample
+                var failures = 0
+                while (sample < endSample) {
+                    currentCoroutineContext().ensureActive()
+                    val idx = sample.toLong() * step
+                    if (total > 0 && idx >= total) break
+                    val bmp = source.frameAt(idx)
                     if (bmp == null) {
                         failures++
-                        if (failures >= 5) break   // unsupported container / end of decodable frames
+                        if (failures >= 5) {
+                            log("连续取帧失败，提前结束（容器不支持或已到片尾）")
+                            break
+                        }
                     } else {
                         failures = 0
                         handleFrame(bmp, idx.toInt())
                     }
-                    idx += step
-                }
-            } else {
-                // No frame count in metadata: walk by timestamp instead.
-                val intervalUs = (1_000_000.0 / extractor.estimatedFps).toLong() * step
-                val endUs = if (extractor.durationMs > 0) {
-                    extractor.durationMs * 1000L
-                } else {
-                    Long.MAX_VALUE / 4
-                }
-                var t = 0L
-                var failures = 0
-                while (t < endUs && processed < limit) {
-                    currentCoroutineContext().ensureActive()
-                    val bmp = extractor.frameAtTime(t)
-                    if (bmp == null) {
-                        failures++
-                        if (failures >= 5) break
-                    } else {
-                        failures = 0
-                        handleFrame(bmp, (t / intervalUs.coerceAtLeast(1)).toInt())
-                    }
-                    t += intervalUs.coerceAtLeast(1)
+                    lastSample = sample + 1
+                    saveCheckpoint(lastSample)
+                    sample++
                 }
             }
+            saveCheckpoint(lastSample, completed = true)
         } finally {
             try { detector.close() } catch (_: Throwable) {}
             classifier.close()
-            extractor.close()
+            source.close()
         }
 
-        val outputPath = if (usedFallback) fallbackDir.absolutePath else albumPath
         return ExtractStats(
-            processed, faces, saved, System.currentTimeMillis() - start, outputPath
+            processed, faces, saved, System.currentTimeMillis() - start,
+            sink.displayPath, diagnostic, runId
         )
     }
 
@@ -184,53 +212,5 @@ object ExtractionEngine {
         val r = (box.right + px).coerceAtMost(w).coerceAtLeast(l + 1)
         val b = (box.bottom + py).coerceAtMost(h).coerceAtLeast(t + 1)
         return Rect(l, t, r, b)
-    }
-
-    private fun saveToMediaStore(
-        context: Context,
-        bmp: Bitmap,
-        name: String,
-        albumPath: String,
-        quality: Int
-    ): Boolean {
-        return try {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= 29) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, albumPath)
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                } else {
-                    val dir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                        "FaceOnlyExtractor/${albumPath.substringAfterLast('/')}"
-                    )
-                    dir.mkdirs()
-                    put(MediaStore.Images.Media.DATA, File(dir, name).absolutePath)
-                }
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return false
-            val ok = resolver.openOutputStream(uri)?.use {
-                bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
-            } ?: false
-            if (Build.VERSION.SDK_INT >= 29) {
-                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
-            }
-            ok
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun saveToFallback(dir: File, name: String, bmp: Bitmap, quality: Int): Boolean = try {
-        File(dir, name).outputStream().use {
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
-        }
-        true
-    } catch (_: Throwable) {
-        false
     }
 }

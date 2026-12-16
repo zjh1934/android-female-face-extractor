@@ -41,8 +41,55 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
+            android:text="@string/output_title"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/chkCustomDir"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/hint_custom_dir" />
+
+        <Button
+            android:id="@+id/btnPickFolder"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:enabled="false"
+            android:text="@string/pick_folder" />
+
+        <TextView
+            android:id="@+id/tvOutputPath"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="11sp"
+            android:textIsSelectable="true" />
+
+        <TextView
+            android:id="@+id/tvResumeHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="#D84315"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:text="@string/settings_title"
             android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/chkHQ"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/hint_hq" />
+
+        <CheckBox
+            android:id="@+id/chkPng"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/hint_png" />
 
         <EditText
             android:id="@+id/etFrameStep"
@@ -85,6 +132,14 @@
             android:importantForAutofill="no" />
 
         <EditText
+            android:id="@+id/etTargetFacePx"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/hint_targetface"
+            android:inputType="number"
+            android:importantForAutofill="no" />
+
+        <EditText
             android:id="@+id/etQuality"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -119,6 +174,12 @@
                 android:enabled="false"
                 android:text="@string/stop" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btnClearCheckpoint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/clear_checkpoint" />
 
         <ProgressBar
             android:id="@+id/progress"

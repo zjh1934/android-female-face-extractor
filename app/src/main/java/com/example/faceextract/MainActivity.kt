@@ -1,12 +1,10 @@
 package com.example.faceextract
 
-import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -15,21 +13,22 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: SharedPreferences
     private var selectedUri: Uri? = null
+    private var treeUri: Uri? = null
     private var job: Job? = null
 
     private lateinit var tvUri: TextView
@@ -39,7 +38,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPadding: EditText
     private lateinit var etMinFace: EditText
     private lateinit var etQuality: EditText
+    private lateinit var etTargetFacePx: EditText
     private lateinit var chkFemaleIndex1: CheckBox
+    private lateinit var chkPng: CheckBox
+    private lateinit var chkHQ: CheckBox
+    private lateinit var chkCustomDir: CheckBox
+    private lateinit var tvOutputPath: TextView
+    private lateinit var tvResumeHint: TextView
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
     private lateinit var progress: ProgressBar
@@ -47,20 +52,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLog: TextView
     private lateinit var logScroll: ScrollView
 
-    private val pickVideo = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Throwable) {}
-            selectedUri = uri
-            prefs.edit().putString(KEY_URI, uri.toString()).apply()
-            tvUri.text = uri.toString()
-            log("已选择视频: ${uri.lastPathSegment}")
-        }
+    private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        catch (_: Throwable) {}
+        selectedUri = uri
+        prefs.edit().putString(KEY_URI, uri.toString()).apply()
+        tvUri.text = uri.toString()
+        log("已选择视频: ${uri.lastPathSegment}")
+        refreshResumeHint()
+    }
+
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@registerForActivityResult
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: Throwable) {}
+        treeUri = uri
+        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
+        updateOutputPath()
+        log("输出文件夹: ${uri.lastPathSegment}")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +85,13 @@ class MainActivity : AppCompatActivity() {
         etPadding = findViewById(R.id.etPadding)
         etMinFace = findViewById(R.id.etMinFace)
         etQuality = findViewById(R.id.etQuality)
+        etTargetFacePx = findViewById(R.id.etTargetFacePx)
         chkFemaleIndex1 = findViewById(R.id.chkFemaleIndex1)
+        chkPng = findViewById(R.id.chkPng)
+        chkHQ = findViewById(R.id.chkHQ)
+        chkCustomDir = findViewById(R.id.chkCustomDir)
+        tvOutputPath = findViewById(R.id.tvOutputPath)
+        tvResumeHint = findViewById(R.id.tvResumeHint)
         btnStart = findViewById(R.id.btnStart)
         btnStop = findViewById(R.id.btnStop)
         progress = findViewById(R.id.progress)
@@ -85,31 +101,40 @@ class MainActivity : AppCompatActivity() {
 
         restoreConfig()
         selectedUri = prefs.getString(KEY_URI, null)?.let { Uri.parse(it) }
+        treeUri = prefs.getString(KEY_TREE, null)?.let { Uri.parse(it) }
         tvUri.text = selectedUri?.toString() ?: "还没选视频"
+        intent?.data?.takeIf { it.scheme != null }?.let { selectedUri = it; tvUri.text = it.toString() }
+        updateOutputPath()
 
-        // A VIEW intent from a file manager can pre-fill the video.
-        intent?.data?.takeIf { it.scheme != null }?.let {
-            selectedUri = it
-            tvUri.text = it.toString()
+        findViewById<Button>(R.id.btnPick).setOnClickListener { pickVideo.launch(arrayOf("video/*")) }
+        findViewById<Button>(R.id.btnPickFolder).setOnClickListener {
+            pickFolder.launch(null)
         }
-
-        findViewById<Button>(R.id.btnPick).setOnClickListener {
-            pickVideo.launch(arrayOf("video/*"))
-        }
-        btnStart.setOnClickListener { startExtraction() }
+        chkCustomDir.setOnCheckedChangeListener { _, _ -> updateOutputPath(); refreshResumeHint() }
+        btnStart.setOnClickListener { onStartClicked() }
         btnStop.setOnClickListener {
             lifecycleScope.launch { job?.cancelAndJoin(); job = null; setRunning(false) }
-            log("已停止")
+            log("已停止（进度已保存，下次可继续）")
+            refreshResumeHint()
         }
+        findViewById<Button>(R.id.btnClearCheckpoint).setOnClickListener {
+            val st = CheckpointStore.latestUnfinished(this)
+            if (st == null) { toast("没有未完成任务"); return@setOnClickListener }
+            CheckpointStore.clear(this, st.runId)
+            log("已清除断点：${st.runId}")
+            refreshResumeHint()
+        }
+        refreshResumeHint()
+    }
 
-        if (Build.VERSION.SDK_INT == 28 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 100
-            )
+    private fun updateOutputPath() {
+        tvOutputPath.text = if (chkCustomDir.isChecked) {
+            "输出（SAF）：" + (treeUri?.lastPathSegment ?: "未选择，点下面的按钮选文件夹")
+        } else {
+            val base = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+            "输出（私有）：" + (base?.let { File(it, "FaceOnlyExtractor").absolutePath } ?: "不可用")
         }
+        findViewById<Button>(R.id.btnPickFolder).isEnabled = chkCustomDir.isChecked
     }
 
     private fun restoreConfig() {
@@ -120,7 +145,11 @@ class MainActivity : AppCompatActivity() {
         etPadding.setText(prefs.getFloat(KEY_PAD, d.paddingRatio).toString())
         etMinFace.setText(prefs.getInt(KEY_MIN, d.minFacePx).toString())
         etQuality.setText(prefs.getInt(KEY_Q, d.jpegQuality).toString())
+        etTargetFacePx.setText(prefs.getInt(KEY_TPX, d.targetFacePx).toString())
         chkFemaleIndex1.isChecked = prefs.getInt(KEY_IDX, 1) == 1
+        chkPng.isChecked = prefs.getBoolean(KEY_PNG, true)
+        chkHQ.isChecked = prefs.getBoolean(KEY_HQ, true)
+        chkCustomDir.isChecked = prefs.getBoolean(KEY_CUSTOM, false)
     }
 
     private fun readConfig(): ExtractConfig {
@@ -129,67 +158,106 @@ class MainActivity : AppCompatActivity() {
             maxFrames = etMaxFrames.text.toString().toIntOrNull() ?: 0,
             femaleThreshold = etThreshold.text.toString().toFloatOrNull() ?: 0.5f,
             femaleIndex = if (chkFemaleIndex1.isChecked) 1 else 0,
-            paddingRatio = etPadding.text.toString().toFloatOrNull() ?: 0f,
-            minFacePx = etMinFace.text.toString().toIntOrNull() ?: 40,
-            jpegQuality = etQuality.text.toString().toIntOrNull() ?: 90
+            paddingRatio = etPadding.text.toString().toFloatOrNull() ?: 0.15f,
+            minFacePx = etMinFace.text.toString().toIntOrNull() ?: 96,
+            jpegQuality = etQuality.text.toString().toIntOrNull() ?: 95,
+            format = if (chkPng.isChecked) OutputFormat.PNG else OutputFormat.JPEG,
+            highQualityDecode = chkHQ.isChecked,
+            targetFacePx = etTargetFacePx.text.toString().toIntOrNull() ?: 0,
+            mode = if (chkCustomDir.isChecked) OutputMode.CUSTOM else OutputMode.PRIVATE
         )
         cfg.validate()
         prefs.edit()
-            .putInt(KEY_STEP, cfg.frameStep)
-            .putInt(KEY_MAX, cfg.maxFrames)
-            .putFloat(KEY_TH, cfg.femaleThreshold)
-            .putFloat(KEY_PAD, cfg.paddingRatio)
-            .putInt(KEY_MIN, cfg.minFacePx)
-            .putInt(KEY_Q, cfg.jpegQuality)
-            .putInt(KEY_IDX, cfg.femaleIndex)
-            .apply()
+            .putInt(KEY_STEP, cfg.frameStep).putInt(KEY_MAX, cfg.maxFrames)
+            .putFloat(KEY_TH, cfg.femaleThreshold).putFloat(KEY_PAD, cfg.paddingRatio)
+            .putInt(KEY_MIN, cfg.minFacePx).putInt(KEY_Q, cfg.jpegQuality)
+            .putInt(KEY_TPX, cfg.targetFacePx).putInt(KEY_IDX, cfg.femaleIndex)
+            .putBoolean(KEY_PNG, chkPng.isChecked).putBoolean(KEY_HQ, chkHQ.isChecked)
+            .putBoolean(KEY_CUSTOM, chkCustomDir.isChecked).apply()
         return cfg
     }
 
-    private fun startExtraction() {
-        val uri = selectedUri
-        if (uri == null) {
-            Toast.makeText(this, "先选一个视频", Toast.LENGTH_SHORT).show()
-            return
+    private fun resumableState(cfg: ExtractConfig, uri: Uri): TaskState? {
+        val st = CheckpointStore.latestUnfinished(this) ?: return null
+        if (st.configSig != cfg.signature(uri.toString())) return null
+        if (st.mode != cfg.mode.name) return null
+        if (cfg.mode == OutputMode.CUSTOM && st.treeUri != (treeUri?.toString() ?: "")) return null
+        return st
+    }
+
+    private fun refreshResumeHint() {
+        val cfg = try { readConfig() } catch (_: Throwable) { return }
+        val uri = selectedUri ?: run { tvResumeHint.text = ""; return }
+        val st = resumableState(cfg, uri)
+        tvResumeHint.text = if (st != null)
+            "⏸ 有未完成任务：${st.runId}，已处理 ${st.processed} 帧 / 已存 ${st.saved} 张，点开始可选继续"
+        else ""
+    }
+
+    private fun onStartClicked() {
+        val uri = selectedUri ?: run { toast("先选一个视频"); return }
+        val cfg = try { readConfig() } catch (e: IllegalArgumentException) {
+            toast(e.message ?: "参数不合法"); return
         }
-        val cfg = try {
-            readConfig()
-        } catch (e: IllegalArgumentException) {
-            Toast.makeText(this, e.message ?: "参数不合法", Toast.LENGTH_LONG).show()
-            return
+        if (cfg.mode == OutputMode.CUSTOM && treeUri == null) {
+            toast("先点「选择输出文件夹」"); return
         }
+        val st = resumableState(cfg, uri)
+        if (st != null) {
+            AlertDialog.Builder(this)
+                .setTitle("发现未完成任务")
+                .setMessage("${st.runId}\n已处理 ${st.processed} 帧、保存 ${st.saved} 张，从第 ${st.nextSample} 个抽样继续？\n\n参数没变时才可续跑。")
+                .setPositiveButton("继续") { _, _ -> startExtraction(uri, cfg, true) }
+                .setNeutralButton("重新开始") { _, _ ->
+                    CheckpointStore.clear(this, st.runId)
+                    startExtraction(uri, cfg, false)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            startExtraction(uri, cfg, false)
+        }
+    }
+
+    private fun startExtraction(uri: Uri, cfg: ExtractConfig, resume: Boolean) {
         setRunning(true)
         progress.progress = 0
         progress.isIndeterminate = true
-        log("开始: 抽帧步长=${cfg.frameStep}, 女性阈值=${cfg.femaleThreshold}, 外扩=${cfg.paddingRatio}, 女性下标=${cfg.femaleIndex}")
+        log("开始：步长=${cfg.frameStep} 女性阈值=${cfg.femaleThreshold} 外扩=${cfg.paddingRatio} 最小脸=${cfg.minFacePx}px 格式=${cfg.format.name} 高清解码=${cfg.highQualityDecode} 续跑=$resume")
 
         job = lifecycleScope.launch(Dispatchers.Default) {
             try {
-                val stats = ExtractionEngine.run(this@MainActivity, uri, cfg) { p ->
-                    withContext(Dispatchers.Main) {
-                        if (p.total > 0) {
-                            progress.isIndeterminate = false
-                            progress.max = p.total
-                            progress.progress = p.processed
+                val stats = ExtractionEngine.run(
+                    this@MainActivity, uri, cfg, treeUri, resume,
+                    onProgress = { p ->
+                        withContext(Dispatchers.Main) {
+                            if (p.total > 0) {
+                                progress.isIndeterminate = false
+                                progress.max = p.total
+                                progress.progress = p.processed
+                            }
+                            tvStatus.text = String.format(
+                                Locale.US, "抽帧 %d/%d · 人脸 %d · 已存 %d",
+                                p.processed, p.total, p.faces, p.saved
+                            )
                         }
-                        tvStatus.text = String.format(
-                            Locale.US,
-                            "抽帧 %d/%d · 人脸 %d · 已存 %d",
-                            p.processed, p.total, p.faces, p.saved
-                        )
-                    }
-                }
+                    },
+                    onLog = { s -> log(s) }
+                )
                 withContext(Dispatchers.Main) {
-                    log("完成: 处理 ${stats.processed} 帧, 检出 ${stats.faces} 张脸, 保存女性 ${stats.saved} 张")
+                    log("完成：处理 ${stats.processed} 帧，检出 ${stats.faces} 张脸，保存女性 ${stats.saved} 张")
                     log("耗时 %.1f 秒".format(Locale.US, stats.elapsedMs / 1000.0))
-                    log("输出位置: ${stats.outputPath}")
+                    log("输出：${stats.outputPath}")
+                    if (stats.diagnostic.isNotEmpty()) log(stats.diagnostic)
                     tvStatus.text = "完成 · 女性人脸 ${stats.saved} 张"
                     setRunning(false)
+                    refreshResumeHint()
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    log("中断: ${e.message}")
+                    log("中断：${e.message}（进度已保存）")
                     setRunning(false)
+                    refreshResumeHint()
                 }
             }
         }
@@ -206,8 +274,11 @@ class MainActivity : AppCompatActivity() {
         logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
     companion object {
         private const val KEY_URI = "uri"
+        private const val KEY_TREE = "tree"
         private const val KEY_STEP = "step"
         private const val KEY_MAX = "max"
         private const val KEY_TH = "threshold"
@@ -215,5 +286,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_MIN = "minface"
         private const val KEY_Q = "quality"
         private const val KEY_IDX = "femaleIndex"
+        private const val KEY_PNG = "png"
+        private const val KEY_HQ = "hq"
+        private const val KEY_CUSTOM = "custom"
+        private const val KEY_TPX = "targetFacePx"
     }
 }
