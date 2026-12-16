@@ -62,8 +62,10 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "SDK=$SDK"
           ls -1 "$SDK"/build-tools/
-          AAPT=$(ls "$SDK"/build-tools/*/aapt | sort -V | tail -1)
-          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          # 固定 build-tools 35.0.0，避免 runner 预装新版改变输出格式导致 CI 莫名变红
+          AAPT="$SDK/build-tools/35.0.0/aapt"
+          APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
           echo "aapt: $AAPT ; apksigner: $APKSIGNER"
           echo "--- aapt badging (package line) ---"
           "$AAPT" dump badging "$APK_NAME" | head -3
@@ -77,7 +79,7 @@ jobs:
 
           # 2) 签名证书固定（每次 CI 同一把密钥，才能直接覆盖安装）
           SIGNER=$("$APKSIGNER" verify --print-certs "$APK_NAME" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr 'a-f' 'A-F')
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr 'a-f' 'A-F')
           echo "signer=[$SIGNER] expected=[$EXPECTED_SIGNER_SHA256]"
           test "$SIGNER" = "$EXPECTED_SIGNER_SHA256" || {
             echo "::error::签名证书不符: $SIGNER"; exit 1;
