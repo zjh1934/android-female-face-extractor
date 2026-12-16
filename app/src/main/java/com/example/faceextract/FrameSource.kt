@@ -151,7 +151,8 @@ class CodecFrameSource(context: Context, uri: Uri) : FrameSource {
             format.getInteger(MediaFormat.KEY_HEIGHT) else meta[3].toInt()
         require(nativeWidth > 0 && nativeHeight > 0) { "读不到视频分辨率" }
         val mime = format.getString(MediaFormat.KEY_MIME)!!
-        reader = ImageReader.newInstance(nativeWidth, nativeHeight, PixelFormat.RGBA_8888, 3)
+        // 给解码器多一点缓冲余量，避免 Surface 生产快于消费时立刻 stall
+        reader = ImageReader.newInstance(nativeWidth, nativeHeight, PixelFormat.RGBA_8888, 6)
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, reader.surface, null, 0)
         codec.start()
@@ -203,20 +204,36 @@ class CodecFrameSource(context: Context, uri: Uri) : FrameSource {
                         return null
                     }
                     if (!render) return@repeat
-                    var img: Image? = null
-                    repeat(30) {
-                        img = reader.acquireLatestImage()
-                        if (img != null) return@repeat
+                    var image: Image? = null
+                    repeat(60) {
+                        // acquireLatestImage 在队列被占满时会抛 IllegalStateException，必须吞掉
+                        image = try { reader.acquireLatestImage() } catch (_: Throwable) { null }
+                        if (image != null) return@repeat
                         try { Thread.sleep(2) } catch (_: Throwable) {}
                     }
-                    val image = img ?: return null
-                    val bmp = (try { imageToBitmap(image) } finally { image.close() }) ?: return null
+                    val img = image
+                    if (img == null) {
+                        // Surface 这一帧没吐出来：把队列里残留的全部 close，绝不能留给下一轮累积
+                        drainReader()
+                        return@repeat
+                    }
+                    val bmp = (try { imageToBitmap(img) } finally {
+                        try { img.close() } catch (_: Throwable) {}
+                    }) ?: run { drainReader(); return@repeat }
                     lastW = bmp.width; lastH = bmp.height
                     return bmp
                 }
             }
         }
         return null
+    }
+
+    /** 把 ImageReader 队列里所有已渲染但未取走的 Image 全部释放 */
+    private fun drainReader() {
+        repeat(16) {
+            val img = try { reader.acquireLatestImage() } catch (_: Throwable) { null } ?: return
+            try { img.close() } catch (_: Throwable) {}
+        }
     }
 
     /** RGBA_8888 Image → ARGB_8888 Bitmap，兼容 rowStride / pixelStride 非紧凑的情况 */
@@ -255,6 +272,7 @@ class CodecFrameSource(context: Context, uri: Uri) : FrameSource {
         try { codec.stop() } catch (_: Throwable) {}
         try { codec.release() } catch (_: Throwable) {}
         try { extractor.release() } catch (_: Throwable) {}
+        drainReader()
         try { reader.close() } catch (_: Throwable) {}
     }
 }

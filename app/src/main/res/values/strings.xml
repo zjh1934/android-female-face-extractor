@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">女性人脸抽帧器</string>
-    <string name="title">只取女人的脸 · v1.1</string>
+    <string name="title">只取女人的脸 · v1.2</string>
     <string name="subtitle">丢一个视频进来 → 可调步长抽帧 → 检测人脸 → 只裁人脸 → 判定女性 → 无损输出一堆图片（不进相册）</string>
     <string name="pick_video">选择视频</string>
     <string name="output_title">输出位置（默认私有目录，绝不写相册）</string>
@@ -21,5 +21,6 @@
     <string name="start">开始抽帧</string>
     <string name="stop">停止（保存断点）</string>
     <string name="clear_checkpoint">清除未完成任务断点</string>
+    <string name="hint_auto_resume">自动续跑（关掉则每次询问；默认不用手动点）</string>
     <string name="status_idle">待命</string>
 </resources>

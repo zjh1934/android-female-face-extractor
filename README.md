@@ -1,4 +1,4 @@
-# 女性人脸抽帧器 / Female Face Frame Extractor · v1.1
+# 女性人脸抽帧器 / Female Face Frame Extractor · v1.2
 
 一个纯离线、**手机上跑**的 Android demo：
 
@@ -9,6 +9,23 @@
 ## 拿 APK
 
 CI 已配好（`.github/workflows/build-apk.yml`）：push 到 `main`、提 PR、或手动 `workflow_dispatch` → 构建并上传 Artifact；打 `v*` 标签 → 自动建 Release 并挂 APK。本地构建：`./gradlew assembleDebug`（JDK 17，Android SDK 35）。
+
+## v1.2 修了什么（「遇到没人脸的画面就崩、还要手动搞」）
+
+v1.1 在部分机型上会报 `maxImages (3) has already been acquired, call #close before acquiring more` 然后整个任务中断。根因不是"没人脸不跳过"，而是：
+
+1. `ImageReader.acquireLatestImage()` 在队列占满时会抛 `IllegalStateException`，v1.1 没捕获；
+2. 渲染了一帧但 30 次轮询没取到 Image 时，直接 `return null`，**那一帧留在队列里没 close**，下一轮又渲染，累积到 3 个就抛异常；
+3. 异常冒泡到最外层 → 任务中断 → 留下"未完成断点" → 每次点开始都弹「发现未完成任务」要用户手动选，且检查点在失败时仍往前推，于是显示"已处理 0 帧、从第 6 个抽样继续"。
+
+v1.2 对应处理：
+
+- `ImageReader` 缓冲 3 → 6；所有 `acquireLatestImage()` 包 try-catch；取到后可靠 `close()`；取不到或转换失败时 `drainReader()` 把队列里残留的 Image 全部释放；`close()` 前也先排空。
+- **没人脸的帧安静跳过**：`detected.isEmpty()` 时不写文件、不报错、不弹窗，只累计计数，完成时汇总「自动跳过无人脸 N 帧」。
+- **引擎异常不再中断任务**：解码层任何异常按"这一帧跳过"处理；单个抽帧处理异常也只记一行日志继续跑。
+- **自动降级**：MediaCodec 连续 5 帧取不到画面时，就地关掉并切到 `MediaMetadataRetriever` 继续，任务不中断、断点不重来。
+- **自动续跑（默认开）**：发现未完成断点直接继续，不再弹确认框；关掉该开关才恢复弹窗。启动时会 `cleanStale()` 自动清掉旧版留下的"抽样推了但一帧没处理"的坏断点，不用手动按清除按钮。
+- 进度计数改为"已扫描抽样数"，无人脸/取不到画面时也照常推进，进度条不会卡住；断点只在抽样被消费后写入。
 
 ## v1.1 改了什么
 

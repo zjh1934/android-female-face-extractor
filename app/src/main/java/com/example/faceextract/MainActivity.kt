@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkPng: CheckBox
     private lateinit var chkHQ: CheckBox
     private lateinit var chkCustomDir: CheckBox
+    private lateinit var chkAutoResume: CheckBox
     private lateinit var tvOutputPath: TextView
     private lateinit var tvResumeHint: TextView
     private lateinit var btnStart: Button
@@ -90,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         chkPng = findViewById(R.id.chkPng)
         chkHQ = findViewById(R.id.chkHQ)
         chkCustomDir = findViewById(R.id.chkCustomDir)
+        chkAutoResume = findViewById(R.id.chkAutoResume)
         tvOutputPath = findViewById(R.id.tvOutputPath)
         tvResumeHint = findViewById(R.id.tvResumeHint)
         btnStart = findViewById(R.id.btnStart)
@@ -124,6 +126,8 @@ class MainActivity : AppCompatActivity() {
             log("已清除断点：${st.runId}")
             refreshResumeHint()
         }
+        val cleaned = CheckpointStore.cleanStale(this)
+        if (cleaned > 0) log("已自动清理 $cleaned 个旧版异常断点")
         refreshResumeHint()
     }
 
@@ -150,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         chkPng.isChecked = prefs.getBoolean(KEY_PNG, true)
         chkHQ.isChecked = prefs.getBoolean(KEY_HQ, true)
         chkCustomDir.isChecked = prefs.getBoolean(KEY_CUSTOM, false)
+        chkAutoResume.isChecked = prefs.getBoolean(KEY_AUTO_RESUME, true)
     }
 
     private fun readConfig(): ExtractConfig {
@@ -173,7 +178,8 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_MIN, cfg.minFacePx).putInt(KEY_Q, cfg.jpegQuality)
             .putInt(KEY_TPX, cfg.targetFacePx).putInt(KEY_IDX, cfg.femaleIndex)
             .putBoolean(KEY_PNG, chkPng.isChecked).putBoolean(KEY_HQ, chkHQ.isChecked)
-            .putBoolean(KEY_CUSTOM, chkCustomDir.isChecked).apply()
+            .putBoolean(KEY_CUSTOM, chkCustomDir.isChecked)
+            .putBoolean(KEY_AUTO_RESUME, chkAutoResume.isChecked).apply()
         return cfg
     }
 
@@ -203,7 +209,10 @@ class MainActivity : AppCompatActivity() {
             toast("先点「选择输出文件夹」"); return
         }
         val st = resumableState(cfg, uri)
-        if (st != null) {
+        if (st != null && chkAutoResume.isChecked) {
+            log("自动续跑：${st.runId}，从第 ${st.nextSample} 个抽样继续（无需手动确认）")
+            startExtraction(uri, cfg, true)
+        } else if (st != null) {
             AlertDialog.Builder(this)
                 .setTitle("发现未完成任务")
                 .setMessage("${st.runId}\n已处理 ${st.processed} 帧、保存 ${st.saved} 张，从第 ${st.nextSample} 个抽样继续？\n\n参数没变时才可续跑。")
@@ -245,7 +254,7 @@ class MainActivity : AppCompatActivity() {
                     onLog = { s -> log(s) }
                 )
                 withContext(Dispatchers.Main) {
-                    log("完成：处理 ${stats.processed} 帧，检出 ${stats.faces} 张脸，保存女性 ${stats.saved} 张")
+                    log("完成：扫描 ${stats.processed} 帧，检出 ${stats.faces} 张脸，保存女性 ${stats.saved} 张；自动跳过无人脸 ${stats.noFace} 帧")
                     log("耗时 %.1f 秒".format(Locale.US, stats.elapsedMs / 1000.0))
                     log("输出：${stats.outputPath}")
                     if (stats.diagnostic.isNotEmpty()) log(stats.diagnostic)
@@ -290,5 +299,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_HQ = "hq"
         private const val KEY_CUSTOM = "custom"
         private const val KEY_TPX = "targetFacePx"
+        private const val KEY_AUTO_RESUME = "autoResume"
     }
 }

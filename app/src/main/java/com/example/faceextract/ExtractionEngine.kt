@@ -22,6 +22,8 @@ data class ExtractStats(
     val processed: Int,
     val faces: Int,
     val saved: Int,
+    val noFace: Int,
+    val skipped: Int,
     val elapsedMs: Long,
     val outputPath: String,
     val diagnostic: String,
@@ -71,7 +73,7 @@ object ExtractionEngine {
 
         log(if (usable) "断点续跑：从第 $startSample 个抽样继续（已完成 $processed 帧）" else "新建任务：$runId")
 
-        val source: FrameSource = if (cfg.highQualityDecode) {
+        var source: FrameSource = if (cfg.highQualityDecode) {
             try {
                 CodecFrameSource(app, videoUri).also { log("解码：MediaCodec 原始分辨率") }
             } catch (t: Throwable) {
@@ -99,10 +101,12 @@ object ExtractionEngine {
         val plannedSamples = if (estimated > 0) ((estimated + step - 1) / step).toInt() else limit
         val planned = if (limit != Int.MAX_VALUE) minOf(plannedSamples, limit) else plannedSamples
         val endSample = if (planned > 0) planned else Int.MAX_VALUE
-        val timeFallback = total == 0L && !cfg.highQualityDecode
+        val useTimeFallback = total == 0L && source is MetadataFrameSource
 
         var firstFrameLogged = false
         var diagnostic = ""
+        var noFace = 0      // 没有人脸的帧，自动跳过
+        var skipped = 0     // 取不到帧的抽帧，自动跳过
 
         suspend fun saveCheckpoint(next: Int, completed: Boolean = false) {
             CheckpointStore.save(app, TaskState(
@@ -112,7 +116,6 @@ object ExtractionEngine {
         }
 
         suspend fun handleFrame(bmp: Bitmap, frameNo: Int) {
-            processed++
             if (!firstFrameLogged) {
                 firstFrameLogged = true
                 diagnostic = source.diagnostic()
@@ -121,6 +124,8 @@ object ExtractionEngine {
             val detected = try {
                 Tasks.await(detector.process(InputImage.fromBitmap(bmp, 0)))
             } catch (_: Throwable) { emptyList() }
+            // 关键：这一帧没有脸，什么都不写、什么都不问，直接继续下一帧
+            if (detected.isEmpty()) noFace++
             for ((faceIdx, face) in detected.withIndex()) {
                 val box = face.boundingBox
                 if (box.width() < cfg.minFacePx || box.height() < cfg.minFacePx) continue
@@ -147,6 +152,9 @@ object ExtractionEngine {
             }
             if (processed == 1) log("首帧人脸裁切尺寸示例见输出文件；小于 ${cfg.minFacePx}px 的框已丢弃")
             bmp.recycle()
+        }
+
+        suspend fun report() {
             if (processed == 1 || processed % 5 == 0) {
                 withContext(Dispatchers.Main) {
                     onProgress(Progress(processed, planned, faces, saved))
@@ -156,7 +164,7 @@ object ExtractionEngine {
 
         var lastSample = startSample
         try {
-            if (timeFallback) {
+            if (useTimeFallback) {
                 val intervalUs = (1_000_000.0 / source.estimatedFps).toLong() * step
                 val endUs = if (source.durationMs > 0) source.durationMs * 1000L else Long.MAX_VALUE / 4
                 var sample = startSample
@@ -164,10 +172,12 @@ object ExtractionEngine {
                     currentCoroutineContext().ensureActive()
                     val t = sample.toLong() * intervalUs
                     if (t >= endUs) break
-                    val bmp = source.frameAtTime(t) ?: break
-                    handleFrame(bmp, (t / intervalUs.coerceAtLeast(1)).toInt())
+                    processed++
+                    val bmp = try { source.frameAtTime(t) } catch (_: Throwable) { null }
+                    if (bmp == null) skipped++ else handleFrame(bmp, (t / intervalUs.coerceAtLeast(1)).toInt())
                     lastSample = sample + 1
                     saveCheckpoint(lastSample)
+                    report()
                     sample++
                 }
             } else {
@@ -177,21 +187,38 @@ object ExtractionEngine {
                     currentCoroutineContext().ensureActive()
                     val idx = sample.toLong() * step
                     if (total > 0 && idx >= total) break
-                    val bmp = source.frameAt(idx)
+                    processed++
+                    // 解码层任何异常都按"这一帧跳过"处理，绝不让整条任务崩掉
+                    val bmp = try { source.frameAt(idx) } catch (_: Throwable) { null }
                     if (bmp == null) {
+                        skipped++
                         failures++
                         if (failures >= 5) {
-                            log("连续取帧失败，提前结束（容器不支持或已到片尾）")
+                            if (source is CodecFrameSource) {
+                                // 硬解码在这台机器上不靠谱：不中断、不重来，就地换引擎继续
+                                try { source.close() } catch (_: Throwable) {}
+                                source = MetadataFrameSource(app, videoUri)
+                                failures = 0
+                                log("MediaCodec 连续 5 帧取不到画面，自动切到 MediaMetadataRetriever 继续（任务不中断）")
+                                continue
+                            }
+                            log("连续 5 个抽帧取不到画面，判定已到片尾，正常收尾")
                             break
                         }
                     } else {
                         failures = 0
-                        handleFrame(bmp, idx.toInt())
+                        try { handleFrame(bmp, idx.toInt()) } catch (t: Throwable) {
+                            log("第 ${idx} 帧处理异常已跳过：${t.message}")
+                        }
                     }
                     lastSample = sample + 1
                     saveCheckpoint(lastSample)
+                    report()
                     sample++
                 }
+            }
+            if (noFace > 0 || skipped > 0) {
+                log("自动跳过：无人脸 $noFace 帧、取不到画面 $skipped 帧（未输出任何图片）")
             }
             saveCheckpoint(lastSample, completed = true)
         } finally {
@@ -201,8 +228,8 @@ object ExtractionEngine {
         }
 
         return ExtractStats(
-            processed, faces, saved, System.currentTimeMillis() - start,
-            sink.displayPath, diagnostic, runId
+            processed, faces, saved, noFace, skipped,
+            System.currentTimeMillis() - start, sink.displayPath, diagnostic, runId
         )
     }
 

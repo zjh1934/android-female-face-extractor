@@ -82,4 +82,20 @@ object CheckpointStore {
     fun clear(context: Context, runId: String) {
         try { file(context, runId).delete() } catch (_: Throwable) {}
     }
+
+    /** 清掉旧版崩溃留下的"抽样推了但一帧没处理"的坏断点，免得用户还得手动清 */
+    fun cleanStale(context: Context): Int {
+        var n = 0
+        try {
+            dir(context).listFiles { _, name -> name.endsWith(".json") }?.forEach { f ->
+                val st = try {
+                    TaskState.from(AtomicFile(f).readFully().toString(Charsets.UTF_8))
+                } catch (_: Throwable) { null }
+                if (st != null && !st.completed && st.processed == 0 && st.nextSample > 0) {
+                    clear(context, st.runId); n++
+                }
+            }
+        } catch (_: Throwable) {}
+        return n
+    }
 }
