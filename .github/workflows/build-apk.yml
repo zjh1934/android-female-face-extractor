@@ -54,22 +54,6 @@ jobs:
           fi
           exit $rc
 
-      - name: Report build log on failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          parts = []
-          for p in ('gradle-build.log', 'verify.log'):
-              if os.path.exists(p):
-                  parts.append('===== ' + p + ' =====\n' + open(p, errors='replace').read()[-25000:])
-          log = '\n'.join(parts)[-50000:]
-          json.dump({"body": "```\n" + log + "\n```"}, open('comment.json', 'w'))
-          PY
-          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --input comment.json || true
-
       - name: Normalize APK name and verify package + signature
         run: |
           set -o pipefail
@@ -135,3 +119,19 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
             --title "$GITHUB_REF_NAME" --generate-notes || \
           gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" --clobber
+
+      - name: Report build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          parts = []
+          for p in ('gradle-build.log', 'verify.log'):
+              if os.path.exists(p):
+                  parts.append('===== ' + p + ' =====\n' + open(p, errors='replace').read()[-25000:])
+          log = '\n'.join(parts)[-50000:]
+          json.dump({"body": "```\n" + log + "\n```"}, open('comment.json', 'w'))
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --input comment.json || true
