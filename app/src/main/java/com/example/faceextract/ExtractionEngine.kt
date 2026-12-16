@@ -8,6 +8,7 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -25,6 +26,9 @@ data class ExtractStats(
     val noFace: Int,
     val skipped: Int,
     val badPose: Int,
+    val badLight: Int,
+    val blurred: Int,
+    val occluded: Int,
     val maleRejected: Int,
     val uncertain: Int,
     val elapsedMs: Long,
@@ -89,7 +93,10 @@ object ExtractionEngine {
 
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+            .setLandmarkMode(
+                if (cfg.qualityGate) FaceDetectorOptions.LANDMARK_MODE_ALL
+                else FaceDetectorOptions.LANDMARK_MODE_NONE
+            )
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
             .setMinFaceSize(0.06f)
             .build()
@@ -111,6 +118,9 @@ object ExtractionEngine {
         var noFace = 0      // 没有人脸的帧，自动跳过
         var skipped = 0     // 取不到帧的抽帧，自动跳过
         var badPose = 0     // 侧脸过大，直接不判性别
+        var badLight = 0    // 过暗 / 过曝
+        var blurred = 0     // 运动模糊 / 失焦
+        var occluded = 0    // 关键部位被遮挡
         var maleRejected = 0 // 明确判为男性
         var uncertain = 0   // 落在 abstain 区间，不猜
 
@@ -141,26 +151,44 @@ object ExtractionEngine {
                 val yaw = kotlin.math.abs(face.headEulerAngleY)
                 if (yaw > cfg.maxYawDeg) { badPose++; continue }
 
-                // 2) 性别判定用"宽松裁剪"：训练数据是含头发/下颌的对齐人脸，
+                // 2) 遮挡门控：ML Kit 不给遮挡信号，但关键 landmark 缺失可作代理
+                if (cfg.qualityGate &&
+                    (face.getLandmark(FaceLandmark.LEFT_EYE) == null ||
+                     face.getLandmark(FaceLandmark.RIGHT_EYE) == null ||
+                     face.getLandmark(FaceLandmark.NOSE_BASE) == null)
+                ) { occluded++; continue }
+
+                // 3) 性别判定用"宽松裁剪"：训练数据是含头发/下颌的对齐人脸，
                 //    ML Kit boundingBox 是紧框，会把女性高置信度判成男性。
                 //    这一步只影响判定，不影响最终输出图片。
                 val genderRect = cropRect(box, bmp.width, bmp.height, cfg.genderPaddingRatio)
                 val genderBmp = Bitmap.createBitmap(
                     bmp, genderRect.left, genderRect.top, genderRect.width(), genderRect.height()
                 )
+
+                // 4) 光照 / 清晰度门控：极端光照与模糊是误判的主要来源
+                if (cfg.qualityGate) {
+                    val q = try { FrameQuality.of(genderBmp) } catch (_: Throwable) { null }
+                    if (q != null && (q.luma < cfg.minLuma || q.luma > cfg.maxLuma)) {
+                        badLight++; genderBmp.recycle(); continue
+                    }
+                    if (q != null && q.sharpness < cfg.minSharpness) {
+                        blurred++; genderBmp.recycle(); continue
+                    }
+                }
                 val female = try {
                     classifier.probabilities(genderBmp)[cfg.femaleIndex]
                 } catch (_: Throwable) { 0f }
                 genderBmp.recycle()
 
-                // 3) abstain：低置信度不猜，明确判男的直接丢
+                // 5) abstain：低置信度不猜，明确判男的直接丢
                 if (female < cfg.femaleThreshold) {
                     val maleSide = 1f - cfg.femaleThreshold
                     if (female <= maleSide) maleRejected++ else uncertain++
                     continue
                 }
 
-                // 4) 输出仍按用户设定的裁剪比例，保持"只取人脸"
+                // 6) 输出仍按用户设定的裁剪比例，保持"只取人脸"
                 val rect = cropRect(box, bmp.width, bmp.height, cfg.paddingRatio)
                 var faceBmp = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width(), rect.height())
                 if (cfg.targetFacePx > 0) {
@@ -249,7 +277,8 @@ object ExtractionEngine {
             if (noFace > 0 || skipped > 0) {
                 log("自动跳过：无人脸 $noFace 帧、取不到画面 $skipped 帧（未输出任何图片）")
             }
-            log("性别判定：判男丢弃 $maleRejected、不确定丢弃 $uncertain、侧脸丢弃 $badPose；女性保存 $saved")
+            log("性别判定：判男丢弃 $maleRejected、不确定丢弃 $uncertain；女性保存 $saved")
+            log("门控丢弃：侧脸 $badPose、光照 $badLight、模糊 $blurred、遮挡 $occluded")
             saveCheckpoint(lastSample, completed = true)
         } finally {
             try { detector.close() } catch (_: Throwable) {}
@@ -258,7 +287,8 @@ object ExtractionEngine {
         }
 
         return ExtractStats(
-            processed, faces, saved, noFace, skipped, badPose, maleRejected, uncertain,
+            processed, faces, saved, noFace, skipped, badPose, badLight, blurred,
+            occluded, maleRejected, uncertain,
             System.currentTimeMillis() - start, sink.displayPath, diagnostic, runId
         )
     }

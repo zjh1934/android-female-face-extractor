@@ -1,4 +1,4 @@
-# 女性人脸抽帧器 / Female Face Frame Extractor · v1.3
+# 女性人脸抽帧器 / Female Face Frame Extractor · v1.4
 
 一个纯离线、**手机上跑**的 Android demo：
 
@@ -8,7 +8,47 @@
 
 ## 拿 APK
 
-CI 已配好（`.github/workflows/build-apk.yml`）：push 到 `main`、提 PR、或手动 `workflow_dispatch` → 构建并上传 Artifact；打 `v*` 标签 → 自动建 Release 并挂 APK。本地构建：`./gradlew assembleDebug`（JDK 17，Android SDK 35）。
+**固定直链（永不变动，每次 CI 覆盖同名文件）**：
+https://github.com/zjh1934/android-female-face-extractor/releases/download/latest/female-face-extractor.apk
+
+CI 已配好（`.github/workflows/build-apk.yml`）：push 到 `main`、提 PR、或手动 `workflow_dispatch` → 构建并上传 Artifact；同时刷新固定 `latest` Release；打 `v*` 标签 → 另挂一份带版本名的 `female-face-extractor-vX.Y.apk` 归档。
+
+本地构建：`./gradlew assembleRelease`（JDK 17，Android SDK 35）。**包名与签名固定**，新版可直接覆盖安装，应用数据/断点/配置不丢。
+
+> ⚠️ 一次性提醒：v1.3 及更早版本用的是每个 CI runner 临时生成的 debug 签名，与 v1.4 起的固定签名不同，所以**从旧版升到 v1.4 这一次需要先卸载旧版**；之后所有版本都能直接覆盖。
+
+## v1.4：补齐能修的 + 跟其他仓库一致
+
+### 1. 包名、签名、下载直链全部固定（照其他仓库的做法）
+
+翻了同账号下 `lancast-phone` / `lancast-tv` / `kandeqing` / `avatar-dressup-android-demo` 的 workflow，做法是统一的：
+
+| 做法 | 出处 |
+|---|---|
+| 固定 `latest` tag + 同名 APK 覆盖上传（`gh release upload latest ... --clobber`），直链永久不变 | lancast-phone / lancast-tv |
+| 固定签名密钥（`secrets.KEYSTORE_B64` 或仓库内置 `android/debug.keystore`），发布说明写明"包名与签名固定，可直接覆盖安装" | kandeqing / avatar-dressup / lancast |
+| `PACKAGE_NAME`、`KEYSTORE_*` 写进 workflow env，每次构建强制校验，漂移直接失败 | avatar-dressup-android-demo |
+| 每次 Release 同时给带版本名归档 + 固定的 `xxx-latest.apk` | kandeqing |
+
+之前这个仓库的问题是 **CI 跑 `assembleDebug`，每个全新 runner 都会新生成一把 debug keystore**：包名虽然没变，但签名每次都不同，装新版会被 Android 判为签名冲突，必须卸载重装，断点、配置、输出目录全丢。v1.4 起：
+
+- `android/debug.keystore` 随仓库固定，Gradle `signingConfigs.fixed` 让 debug/release 都用它；
+- 改出 `assembleRelease`，输出统一复制成 `female-face-extractor.apk`；
+- workflow 用 `aapt dump badging` 校验 `package: name='com.example.faceextract'`，用 `apksigner verify --print-certs` 校验证书 SHA-256，**任一漂移直接 fail**；
+- 固定 `latest` Release 每次 `--clobber` 覆盖；版本 tag 另挂 `female-face-extractor-v1.4.apk`。
+
+包名**保持 `com.example.faceextract` 不变**——改包名反而会装成两个应用、丢掉断点。
+
+### 2. 把调研里"能修但没修"的补上：帧质量门控
+
+v1.3 的调研列了误判归因：**极端光照 35%、遮挡 28%、非正脸 22%**。非正脸已用姿态门控挡掉，剩下两项这版补上，思路是视频人口属性估计里"先按属性做质量选帧再分类"(ICPR 2021)，不引入任何新模型/依赖：
+
+- **光照**：性别判定裁片缩到 64×64 灰度算平均亮度，低于 `minLuma=40` 或高于 `maxLuma=220` 不判；
+- **模糊**：同一张小图算相邻像素梯度能量（近似拉普拉斯方差），低于 `minSharpness=6` 不判；
+- **遮挡**：门控开启时 ML Kit 改用 `LANDMARK_MODE_ALL`，双眼/鼻尖任一 landmark 缺失即视为遮挡跳过（ML Kit 本身不给遮挡信号，这是可解释的代理）；
+- 完成日志新增「门控丢弃：侧脸 / 光照 / 模糊 / 遮挡」明细，界面有总开关「帧质量门控」（默认开）。
+
+依旧**没做**的：不换模型（FairFace int8 无手机端实测）、不做跨帧投票（官方明写非连续帧不应开 tracking）、不自己发明 TTA——"不靠谱就保持现状"。
 
 ## v1.3：关于「男女不分」的调研结论
 
@@ -123,7 +163,7 @@ p_female >= 阈值 → OutputSink 写 PNG/JPEG（私有目录或 SAF 目录，�
 AtomicFile 写断点 state.json
 ```
 
-主要文件：`FrameSource.kt`（两种解码器）、`ExtractionEngine.kt`（编排+检查点）、`OutputSink.kt`（输出目标）、`Checkpoint.kt`（状态）、`FrameExtractor` 已并入 `FrameSource`、`GenderClassifier.kt`（性别模型）、`MainActivity.kt`（UI/SAF/续跑弹窗）。
+主要文件：`FrameSource.kt`（两种解码器）、`FrameQuality.kt`（亮度/清晰度门控）、`ExtractionEngine.kt`（编排+检查点）、`OutputSink.kt`（输出目标）、`Checkpoint.kt`（状态）、`GenderClassifier.kt`（性别模型）、`MainActivity.kt`（UI/SAF/续跑弹窗）。
 
 ## 模型出处与许可
 

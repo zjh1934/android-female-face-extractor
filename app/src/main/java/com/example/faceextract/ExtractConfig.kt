@@ -24,6 +24,14 @@ data class ExtractConfig(
     val genderPaddingRatio: Float = 0.20f,
     /** 允许的左右转头角度上限（度）；侧脸是主要误判来源 */
     val maxYawDeg: Float = 30f,
+    /** 帧质量门控：过暗/过曝、模糊、关键部位被遮挡时不判性别（有论文依据） */
+    val qualityGate: Boolean = true,
+    /** 平均灰度低于此值视为过暗 */
+    val minLuma: Int = 40,
+    /** 平均灰度高于此值视为过曝 */
+    val maxLuma: Int = 220,
+    /** 64×64 灰度梯度能量下限，低于此值视为运动模糊/失焦 */
+    val minSharpness: Float = 6f,
     /** 小于该像素的人脸框丢弃。调高可避免保存糊的小脸 */
     val minFacePx: Int = 96,
     /** 输出 JPEG 质量；PNG 模式忽略 */
@@ -44,6 +52,8 @@ data class ExtractConfig(
         require(paddingRatio in 0f..1f) { "输出外扩比例需在 0~1 之间" }
         require(genderPaddingRatio in 0f..1f) { "性别判定外扩比例需在 0~1 之间" }
         require(maxYawDeg in 0f..90f) { "最大转头角度需在 0~90 之间" }
+        require(minLuma in 0..255 && maxLuma in 0..255 && minLuma < maxLuma) { "亮度区间不合法" }
+        require(minSharpness >= 0f) { "清晰度下限不能为负" }
         require(minFacePx >= 10) { "最小人脸像素至少 10" }
         require(jpegQuality in 1..100) { "JPEG 质量需在 1~100" }
         require(targetFacePx == 0 || targetFacePx in 64..2048) { "输出人脸最小边需为 0 或 64~2048" }
@@ -52,7 +62,8 @@ data class ExtractConfig(
     /** 关键参数指纹：改了就不允许直接续跑旧任务 */
     fun signature(videoUri: String): String = listOf(
         videoUri, frameStep, maxFrames, femaleThreshold, femaleIndex,
-        paddingRatio, genderPaddingRatio, maxYawDeg,
+        paddingRatio, genderPaddingRatio, maxYawDeg, qualityGate,
+        minLuma, maxLuma, minSharpness,
         minFacePx, jpegQuality, format.name, highQualityDecode,
         targetFacePx, mode.name
     ).joinToString("|").hashCode().toString()

@@ -11,6 +11,12 @@ on:
 permissions:
   contents: write
 
+env:
+  # 包名与签名固定：跟其他仓库一样，漂移直接失败，保证新版能覆盖安装
+  PACKAGE_NAME: com.example.faceextract
+  APK_NAME: female-face-extractor.apk
+  EXPECTED_SIGNER_SHA256: 04D3092F9787AB47D560D50EF3DF63AE0AA7FC8FD49E48D7458537B13F64FDFA
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,11 +36,17 @@ jobs:
         run: |
           sdkmanager "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0" || true
 
-      - name: Assemble debug APK
+      - name: Verify fixed signing key is present
+        run: |
+          test -s android/debug.keystore || { echo "::error::固定签名密钥缺失"; exit 1; }
+          keytool -list -keystore android/debug.keystore -storepass android \
+            | grep -q androiddebugkey
+
+      - name: Assemble release APK
         run: |
           chmod +x gradlew
           set +e
-          ./gradlew assembleDebug --no-daemon --stacktrace > gradle-build.log 2>&1
+          ./gradlew assembleRelease --no-daemon --stacktrace > gradle-build.log 2>&1
           rc=$?
           cat gradle-build.log
           if [ $rc -ne 0 ]; then
@@ -54,20 +66,59 @@ jobs:
           PY
           gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --input comment.json || true
 
+      - name: Normalize APK name and verify package + signature
+        run: |
+          set -e
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          AAPT=$(ls "$SDK"/build-tools/*/aapt | sort -V | tail -1)
+          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "aapt: $AAPT ; apksigner: $APKSIGNER"
+
+          # 1) 包名固定
+          PKG=$("$AAPT" dump badging "$APK_NAME" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          echo "package=$PKG"
+          test "$PKG" = "$PACKAGE_NAME" || { echo "::error::包名漂移: $PKG != $PACKAGE_NAME"; exit 1; }
+
+          # 2) 签名证书固定（每次 CI 同一把密钥，才能直接覆盖安装）
+          SIGNER=$("$APKSIGNER" verify --print-certs "$APK_NAME" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr 'a-f' 'A-F')
+          echo "signer=$SIGNER"
+          test "$SIGNER" = "$EXPECTED_SIGNER_SHA256" || {
+            echo "::error::签名证书不符: $SIGNER"; exit 1;
+          }
+
+          # 3) 版本号写进归档名
+          VER=$(grep -oE 'versionName[[:space:]]+"[^"]+"' app/build.gradle \
+            | sed -E 's/.*"([^"]+)".*/\1/' | head -1)
+          echo "ver=$VER" >> "$GITHUB_ENV"
+          cp "$APK_NAME" "female-face-extractor-v$VER.apk"
+          ls -lh "$APK_NAME" "female-face-extractor-v$VER.apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: female-face-extractor-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: female-face-extractor
+          path: female-face-extractor.apk
           if-no-files-found: error
 
-      - name: Attach APK to a tagged release
+      - name: 发布固定直链（永不变动）
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || \
+            gh release create latest --title "最新构建 · 女性人脸抽帧器" \
+              --notes "每次 CI 自动覆盖同名文件，下载直链永久不变；包名与签名固定，可直接覆盖安装。"
+          gh release upload latest "$APK_NAME" --clobber
+          echo "固定直链: https://github.com/$GITHUB_REPOSITORY/releases/download/latest/$APK_NAME"
+
+      - name: Attach versioned APK to tagged release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            app/build/outputs/apk/debug/app-debug.apk \
+          ARCHIVE="female-face-extractor-v$ver.apk"
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
             --title "$GITHUB_REF_NAME" --generate-notes || \
-          gh release upload "$GITHUB_REF_NAME" \
-            app/build/outputs/apk/debug/app-debug.apk --clobber
+          gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" --clobber

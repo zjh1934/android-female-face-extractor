@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkFemaleIndex1: CheckBox
     private lateinit var chkPng: CheckBox
     private lateinit var chkHQ: CheckBox
+    private lateinit var chkQualityGate: CheckBox
     private lateinit var chkCustomDir: CheckBox
     private lateinit var chkAutoResume: CheckBox
     private lateinit var tvOutputPath: TextView
@@ -94,6 +95,7 @@ class MainActivity : AppCompatActivity() {
         chkFemaleIndex1 = findViewById(R.id.chkFemaleIndex1)
         chkPng = findViewById(R.id.chkPng)
         chkHQ = findViewById(R.id.chkHQ)
+        chkQualityGate = findViewById(R.id.chkQualityGate)
         chkCustomDir = findViewById(R.id.chkCustomDir)
         chkAutoResume = findViewById(R.id.chkAutoResume)
         tvOutputPath = findViewById(R.id.tvOutputPath)
@@ -159,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         chkFemaleIndex1.isChecked = prefs.getInt(KEY_IDX, 1) == 1
         chkPng.isChecked = prefs.getBoolean(KEY_PNG, true)
         chkHQ.isChecked = prefs.getBoolean(KEY_HQ, true)
+        chkQualityGate.isChecked = prefs.getBoolean(KEY_GATE, true)
         chkCustomDir.isChecked = prefs.getBoolean(KEY_CUSTOM, false)
         chkAutoResume.isChecked = prefs.getBoolean(KEY_AUTO_RESUME, true)
     }
@@ -176,6 +179,7 @@ class MainActivity : AppCompatActivity() {
             jpegQuality = etQuality.text.toString().toIntOrNull() ?: 95,
             format = if (chkPng.isChecked) OutputFormat.PNG else OutputFormat.JPEG,
             highQualityDecode = chkHQ.isChecked,
+            qualityGate = chkQualityGate.isChecked,
             targetFacePx = etTargetFacePx.text.toString().toIntOrNull() ?: 0,
             mode = if (chkCustomDir.isChecked) OutputMode.CUSTOM else OutputMode.PRIVATE
         )
@@ -187,6 +191,7 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_MIN, cfg.minFacePx).putInt(KEY_Q, cfg.jpegQuality)
             .putInt(KEY_TPX, cfg.targetFacePx).putInt(KEY_IDX, cfg.femaleIndex)
             .putBoolean(KEY_PNG, chkPng.isChecked).putBoolean(KEY_HQ, chkHQ.isChecked)
+            .putBoolean(KEY_GATE, chkQualityGate.isChecked)
             .putBoolean(KEY_CUSTOM, chkCustomDir.isChecked)
             .putBoolean(KEY_AUTO_RESUME, chkAutoResume.isChecked).apply()
         return cfg
@@ -264,7 +269,8 @@ class MainActivity : AppCompatActivity() {
                 )
                 withContext(Dispatchers.Main) {
                     log("完成：扫描 ${stats.processed} 帧，检出 ${stats.faces} 张脸，保存女性 ${stats.saved} 张；自动跳过无人脸 ${stats.noFace} 帧")
-                    log("判定明细：判男 ${stats.maleRejected}、不确定 ${stats.uncertain}、侧脸 ${stats.badPose}")
+                    log("判定明细：判男 ${stats.maleRejected}、不确定 ${stats.uncertain}")
+                    log("门控：侧脸 ${stats.badPose}、光照 ${stats.badLight}、模糊 ${stats.blurred}、遮挡 ${stats.occluded}")
                     log("耗时 %.1f 秒".format(Locale.US, stats.elapsedMs / 1000.0))
                     log("输出：${stats.outputPath}")
                     if (stats.diagnostic.isNotEmpty()) log(stats.diagnostic)
@@ -309,6 +315,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_IDX = "femaleIndex"
         private const val KEY_PNG = "png"
         private const val KEY_HQ = "hq"
+        private const val KEY_GATE = "qualityGate"
         private const val KEY_CUSTOM = "custom"
         private const val KEY_TPX = "targetFacePx"
         private const val KEY_AUTO_RESUME = "autoResume"

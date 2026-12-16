@@ -92,6 +92,12 @@
             android:text="@string/hint_hq" />
 
         <CheckBox
+            android:id="@+id/chkQualityGate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/hint_quality_gate" />
+
+        <CheckBox
             android:id="@+id/chkPng"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
