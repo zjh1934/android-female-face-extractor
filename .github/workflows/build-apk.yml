@@ -60,30 +60,41 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
-          import json
-          log = open('gradle-build.log', errors='replace').read()[-50000:]
+          import json, os
+          parts = []
+          for p in ('gradle-build.log', 'verify.log'):
+              if os.path.exists(p):
+                  parts.append('===== ' + p + ' =====\n' + open(p, errors='replace').read()[-25000:])
+          log = '\n'.join(parts)[-50000:]
           json.dump({"body": "```\n" + log + "\n```"}, open('comment.json', 'w'))
           PY
           gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --input comment.json || true
 
       - name: Normalize APK name and verify package + signature
         run: |
-          set -e
+          set -o pipefail
+          {
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "SDK=$SDK"
+          ls -1 "$SDK"/build-tools/
           AAPT=$(ls "$SDK"/build-tools/*/aapt | sort -V | tail -1)
           APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
           echo "aapt: $AAPT ; apksigner: $APKSIGNER"
+          echo "--- aapt badging (package line) ---"
+          "$AAPT" dump badging "$APK_NAME" | head -3
+          echo "--- apksigner print-certs RAW ---"
+          "$APKSIGNER" verify --print-certs "$APK_NAME"
 
           # 1) 包名固定
           PKG=$("$AAPT" dump badging "$APK_NAME" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-          echo "package=$PKG"
+          echo "package=[$PKG] expected=[$PACKAGE_NAME]"
           test "$PKG" = "$PACKAGE_NAME" || { echo "::error::包名漂移: $PKG != $PACKAGE_NAME"; exit 1; }
 
           # 2) 签名证书固定（每次 CI 同一把密钥，才能直接覆盖安装）
           SIGNER=$("$APKSIGNER" verify --print-certs "$APK_NAME" \
             | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr 'a-f' 'A-F')
-          echo "signer=$SIGNER"
+          echo "signer=[$SIGNER] expected=[$EXPECTED_SIGNER_SHA256]"
           test "$SIGNER" = "$EXPECTED_SIGNER_SHA256" || {
             echo "::error::签名证书不符: $SIGNER"; exit 1;
           }
@@ -94,6 +105,8 @@ jobs:
           echo "ver=$VER" >> "$GITHUB_ENV"
           cp "$APK_NAME" "female-face-extractor-v$VER.apk"
           ls -lh "$APK_NAME" "female-face-extractor-v$VER.apk"
+          } 2>&1 | tee verify.log
+          exit ${PIPESTATUS[0]}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
