@@ -50,21 +50,23 @@ object ExtractionEngine {
         val sig = cfg.signature(uriStr)
 
         val old = CheckpointStore.latestUnfinished(app)
-        val usable = resume && old != null && old.configSig == sig &&
-            old.mode == cfg.mode.name &&
-            (cfg.mode != OutputMode.CUSTOM || old.treeUri == (treeUri?.toString() ?: ""))
-        val runId = if (usable) old!!.runId
-            else "faces_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val usableState = if (resume) old?.takeIf { st ->
+            st.configSig == sig && st.mode == cfg.mode.name &&
+                (cfg.mode != OutputMode.CUSTOM || st.treeUri == (treeUri?.toString() ?: ""))
+        } else null
+        val usable = usableState != null
+        val runId = usableState?.runId
+            ?: "faces_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
         val sink = OutputSink(app, cfg, treeUri, runId)
         if (!sink.ensure()) error("输出目录不可用：${sink.displayPath}")
 
         suspend fun log(s: String) { withContext(Dispatchers.Main) { onLog(s) } }
 
-        var processed = if (usable) old.processed else 0
-        var faces = if (usable) old.faces else 0
-        var saved = if (usable) old.saved else 0
-        val startSample = if (usable) old.nextSample else 0
+        var processed = usableState?.processed ?: 0
+        var faces = usableState?.faces ?: 0
+        var saved = usableState?.saved ?: 0
+        val startSample = usableState?.nextSample ?: 0
         val start = System.currentTimeMillis()
 
         log(if (usable) "断点续跑：从第 $startSample 个抽样继续（已完成 $processed 帧）" else "新建任务：$runId")
