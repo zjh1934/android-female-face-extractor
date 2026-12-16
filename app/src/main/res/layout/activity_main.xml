@@ -130,6 +130,22 @@
             android:importantForAutofill="no" />
 
         <EditText
+            android:id="@+id/etGenderPadding"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/hint_gender_padding"
+            android:inputType="numberDecimal"
+            android:importantForAutofill="no" />
+
+        <EditText
+            android:id="@+id/etMaxYaw"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/hint_max_yaw"
+            android:inputType="numberDecimal"
+            android:importantForAutofill="no" />
+
+        <EditText
             android:id="@+id/etMinFace"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

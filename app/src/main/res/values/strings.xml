@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">女性人脸抽帧器</string>
-    <string name="title">只取女人的脸 · v1.2</string>
+    <string name="title">只取女人的脸 · v1.3</string>
     <string name="subtitle">丢一个视频进来 → 可调步长抽帧 → 检测人脸 → 只裁人脸 → 判定女性 → 无损输出一堆图片（不进相册）</string>
     <string name="pick_video">选择视频</string>
     <string name="output_title">输出位置（默认私有目录，绝不写相册）</string>
@@ -12,12 +12,14 @@
     <string name="hint_png">无损 PNG 输出（关闭则 JPEG，质量可填）</string>
     <string name="hint_step">抽帧步长：每隔 N 帧取 1 帧（1=真逐帧，10=默认）</string>
     <string name="hint_max">最多处理帧数，0=不限制（先试跑用 100）</string>
-    <string name="hint_threshold">女性概率阈值 0~1（默认 0.50）</string>
-    <string name="hint_padding">人脸框外扩比例 0~1（默认 0.15，0=严格只取人脸矩形）</string>
+    <string name="hint_threshold">女性概率阈值 0~1（默认 0.70，低于它一律不猜，避免男女混进）</string>
+    <string name="hint_padding">输出图片的人脸框外扩比例 0~1（默认 0.15，0=严格只取人脸矩形）</string>
+    <string name="hint_gender_padding">性别判定用外扩比例（默认 0.20，只影响判定不影响输出；紧框会把女性判成男性）</string>
+    <string name="hint_max_yaw">允许最大转头角度（默认 30 度，侧脸不判性别；填 90 关闭门控）</string>
     <string name="hint_minface">丢弃小于该像素的人脸框（默认 96，调高可少出糊脸）</string>
     <string name="hint_targetface">人脸最小边缩放到该像素，0=保留原始像素（放大不增加真实细节）</string>
     <string name="hint_quality">JPEG 质量 1~100（PNG 模式忽略，默认 95）</string>
-    <string name="hint_index">模型输出为 [Male, Female]，女性=下标 1（勾选）；判定反了请取消勾选</string>
+    <string name="hint_index">已核实模型输出 [男, 女]，女性=下标 1（保持勾选）；正常情况不要取消</string>
     <string name="start">开始抽帧</string>
     <string name="stop">停止（保存断点）</string>
     <string name="clear_checkpoint">清除未完成任务断点</string>

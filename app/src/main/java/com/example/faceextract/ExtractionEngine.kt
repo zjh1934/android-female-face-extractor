@@ -24,6 +24,9 @@ data class ExtractStats(
     val saved: Int,
     val noFace: Int,
     val skipped: Int,
+    val badPose: Int,
+    val maleRejected: Int,
+    val uncertain: Int,
     val elapsedMs: Long,
     val outputPath: String,
     val diagnostic: String,
@@ -107,6 +110,9 @@ object ExtractionEngine {
         var diagnostic = ""
         var noFace = 0      // 没有人脸的帧，自动跳过
         var skipped = 0     // 取不到帧的抽帧，自动跳过
+        var badPose = 0     // 侧脸过大，直接不判性别
+        var maleRejected = 0 // 明确判为男性
+        var uncertain = 0   // 落在 abstain 区间，不猜
 
         suspend fun saveCheckpoint(next: Int, completed: Boolean = false) {
             CheckpointStore.save(app, TaskState(
@@ -127,8 +133,34 @@ object ExtractionEngine {
             // 关键：这一帧没有脸，什么都不写、什么都不问，直接继续下一帧
             if (detected.isEmpty()) noFace++
             for ((faceIdx, face) in detected.withIndex()) {
+                faces++
                 val box = face.boundingBox
                 if (box.width() < cfg.minFacePx || box.height() < cfg.minFacePx) continue
+
+                // 1) 姿态门控：大侧脸是性别误判的主要来源之一，直接不判、不输出
+                val yaw = kotlin.math.abs(face.headEulerAngleY)
+                if (yaw > cfg.maxYawDeg) { badPose++; continue }
+
+                // 2) 性别判定用"宽松裁剪"：训练数据是含头发/下颌的对齐人脸，
+                //    ML Kit boundingBox 是紧框，会把女性高置信度判成男性。
+                //    这一步只影响判定，不影响最终输出图片。
+                val genderRect = cropRect(box, bmp.width, bmp.height, cfg.genderPaddingRatio)
+                val genderBmp = Bitmap.createBitmap(
+                    bmp, genderRect.left, genderRect.top, genderRect.width(), genderRect.height()
+                )
+                val female = try {
+                    classifier.probabilities(genderBmp)[cfg.femaleIndex]
+                } catch (_: Throwable) { 0f }
+                genderBmp.recycle()
+
+                // 3) abstain：低置信度不猜，明确判男的直接丢
+                if (female < cfg.femaleThreshold) {
+                    val maleSide = 1f - cfg.femaleThreshold
+                    if (female <= maleSide) maleRejected++ else uncertain++
+                    continue
+                }
+
+                // 4) 输出仍按用户设定的裁剪比例，保持"只取人脸"
                 val rect = cropRect(box, bmp.width, bmp.height, cfg.paddingRatio)
                 var faceBmp = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width(), rect.height())
                 if (cfg.targetFacePx > 0) {
@@ -141,16 +173,13 @@ object ExtractionEngine {
                         if (scaled !== faceBmp) { faceBmp.recycle(); faceBmp = scaled }
                     }
                 }
-                val female = try {
-                    classifier.probabilities(faceBmp)[cfg.femaleIndex]
-                } catch (_: Throwable) { 0f }
-                if (female >= cfg.femaleThreshold) {
-                    val base = String.format(Locale.US, "f%06d_%d_f%.2f", frameNo, faceIdx, female)
-                    if (sink.write(base, faceBmp)) saved++
-                }
+                val base = String.format(Locale.US, "f%06d_%d_f%.2f", frameNo, faceIdx, female)
+                if (sink.write(base, faceBmp)) saved++
                 faceBmp.recycle()
             }
-            if (processed == 1) log("首帧人脸裁切尺寸示例见输出文件；小于 ${cfg.minFacePx}px 的框已丢弃")
+            if (processed == 1) {
+                log("首帧：性别判定外扩 ${cfg.genderPaddingRatio}，输出外扩 ${cfg.paddingRatio}；小于 ${cfg.minFacePx}px 的框已丢弃")
+            }
             bmp.recycle()
         }
 
@@ -220,6 +249,7 @@ object ExtractionEngine {
             if (noFace > 0 || skipped > 0) {
                 log("自动跳过：无人脸 $noFace 帧、取不到画面 $skipped 帧（未输出任何图片）")
             }
+            log("性别判定：判男丢弃 $maleRejected、不确定丢弃 $uncertain、侧脸丢弃 $badPose；女性保存 $saved")
             saveCheckpoint(lastSample, completed = true)
         } finally {
             try { detector.close() } catch (_: Throwable) {}
@@ -228,7 +258,7 @@ object ExtractionEngine {
         }
 
         return ExtractStats(
-            processed, faces, saved, noFace, skipped,
+            processed, faces, saved, noFace, skipped, badPose, maleRejected, uncertain,
             System.currentTimeMillis() - start, sink.displayPath, diagnostic, runId
         )
     }

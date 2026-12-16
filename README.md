@@ -1,4 +1,4 @@
-# 女性人脸抽帧器 / Female Face Frame Extractor · v1.2
+# 女性人脸抽帧器 / Female Face Frame Extractor · v1.3
 
 一个纯离线、**手机上跑**的 Android demo：
 
@@ -9,6 +9,38 @@
 ## 拿 APK
 
 CI 已配好（`.github/workflows/build-apk.yml`）：push 到 `main`、提 PR、或手动 `workflow_dispatch` → 构建并上传 Artifact；打 `v*` 标签 → 自动建 Release 并挂 APK。本地构建：`./gradlew assembleDebug`（JDK 17，Android SDK 35）。
+
+## v1.3：关于「男女不分」的调研结论
+
+先排除一个误解：**代码里的标签顺序和归一化没错**。查了上游训练 notebook（`haturusinghe/cnn-age-gender`，`gender_class_model(UTK_Crop).ipynb`）：`gender = tf.strings.to_number(parts[1])`（UTKFace 文件名 0=男 / 1=女）、`sparse_categorical_crossentropy` + `Dense(2, softmax)`、`classification_report(target_names=['male','female'])`、`classes=['Male','Female']`，预处理是 `decode_jpeg(channels=3)` → `resize` → `/255`（RGB [0,1]）。App 里 `femaleIndex=1` 和 `RGB/255` 与训练一致。**所以别去取消勾选"女性=下标 1"，那只会更糟。**
+
+### 采用了（有实测/论文依据）
+
+1. **性别判定改用宽松裁剪（默认外扩 0.20），输出裁剪保持不变** ← 最关键
+   一个 2026-11-21 的 age-gender demo 记录了同款根因：Levi & Hassner 系性别网络在 Adience 上训练，训练 crop 是**含头发、肩部背景的松框**；用 YuNet/紧框喂进去，视频里唯一那位女性被 **100% 以 0.99 置信度判成 Male**。把框每边放宽 20% 后，她 30 秒里约 24 秒被正确判为 Female，且年龄分支逐字节不变——证明是**裁剪分布不匹配，不是模型坏了**。我们上游用的是 UTKFace aligned/cropped 人脸，同样属于含完整头部的松框，而 ML Kit 的 `boundingBox` 是贴脸紧框，情形完全对应。
+   实现上把 `genderPaddingRatio`（判定用，默认 0.20）和 `paddingRatio`（输出用，默认 0.15）拆开，**不改变"只取人脸"的输出语义**。
+
+2. **姿态门控**：`|headEulerAngleY| > 30°` 直接不判性别、不输出。
+   一篇 2026 年 UTKFace 轻量 CNN 评估（全局 93%）做了误判归因：**极端光照 35%、遮挡 28%、非正脸 22%**。侧脸是可用官方 `Face.headEulerAngleY` 零成本挡掉的一项。
+
+3. **默认阈值 0.50 → 0.70 + abstain**：低于阈值一律不猜，`female <= 0.30` 记为"判男丢弃"，中间带记为"不确定丢弃"。FairFace ViT 的部署文档同样把 **置信度 < 0.7 显示为"不确定"**；多个模型卡建议清晰、正脸、光照良好才采信置信度。
+
+4. **可观测**：完成时打印「判男 N、不确定 N、侧脸 N、女性保存 N」，不再是个黑盒，方便自己调阈值。顺手修了 `faces` 计数一直为 0 的统计 bug。
+
+### 没采用（按"不靠谱就保持现状"排除）
+
+- **不换模型**。找到的更好权重都不满足"手机端可直接落地且已验证"：
+  - SOTA（FairNVT 97.7、VOLO-D1 98.87、ViT-Base 86.8M 参数）都是服务端大模型，无移动端权重；
+  - `onnx-community/fairface_gender_image_detection-ONNX` 的 **int8 ViT（87MB，Apache-2.0，FairFace 93.4%）** 是最像样的候选——FairFace 是种族均衡数据集（WACV 2021，7 个种族组含 East/Southeast Asian），CVPR 2025 一篇用 FairFace 微调能把亚洲数据 gender gap 从 30 降到 6 个百分点。但其文档自己写明 **int8 版准确率未单独测量**、仅浏览器 WASM 验证、无手机端实测，ViT-base 在手机上开销未知，还要引入 `onnxruntime-android`。**证据不够，不换。**
+  - `gender_miniXception_quant.tflite`（Adience，64×64 灰度，输出 0=female/1=male）就是上面那个会 crop mismatch 的模型族，分辨率更低、标签顺序还相反。不换。
+  - 现有模型本身是 InsightFace Non-Commercial 许可，换模型并不能解决许可问题。
+- **不做跨帧投票 / tracking**。ICPR 2021 确有"视频场景用质量选帧 + 多数投票"的做法，那个 demo 也用了 9-read vote；但 ML Kit 官方文档对 `enableTracking()` 明确写着 **"Tracking should be disabled for handling a series of non-consecutive still images"**，我们按步长抽帧正是非连续静态图序列，tracking 不可靠（且 fast + 无 landmark 配置下可能被忽略）。**没有可靠的轨迹就不做投票**，保持逐帧独立判定。
+- **不用 ML Kit 补性别**。官方文档确认 ML Kit 人脸检测只有 smiling / 眼睛开合概率、landmark、contour、tracking id，**没有性别属性**，classification 模式也加不出来。
+- **不做自己发明的多 crop TTA、质量打分网络**：无对应实测资料支撑，属于"不靠谱"范畴。
+
+### 还要知道的系统性局限
+
+IEEE 2025 一篇审计（5 个常用人脸数据集）指出：**UTKFace 与 FairFace 训练的模型都更常把女性误判为男性**，且存在种族偏斜；一份 MobileNetV2/UTKFace 的分种族结果里 Asian 组性别准确率 0.904，低于 White 的 0.941。也就是说"女性更容易被漏/被判成男"是这类数据集的结构性偏差，**工程手段能缓解但不能消除**。如果调完参数仍不满意，正确做法是换用更均衡数据训练并做端侧验证的模型，而不是继续调阈值——目前没有找到满足这个条件的现成权重，所以保持现状。
 
 ## v1.2 修了什么（「遇到没人脸的画面就崩、还要手动搞」）
 

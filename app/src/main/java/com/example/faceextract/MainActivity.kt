@@ -36,6 +36,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etMaxFrames: EditText
     private lateinit var etThreshold: EditText
     private lateinit var etPadding: EditText
+    private lateinit var etGenderPadding: EditText
+    private lateinit var etMaxYaw: EditText
     private lateinit var etMinFace: EditText
     private lateinit var etQuality: EditText
     private lateinit var etTargetFacePx: EditText
@@ -84,6 +86,8 @@ class MainActivity : AppCompatActivity() {
         etMaxFrames = findViewById(R.id.etMaxFrames)
         etThreshold = findViewById(R.id.etThreshold)
         etPadding = findViewById(R.id.etPadding)
+        etGenderPadding = findViewById(R.id.etGenderPadding)
+        etMaxYaw = findViewById(R.id.etMaxYaw)
         etMinFace = findViewById(R.id.etMinFace)
         etQuality = findViewById(R.id.etQuality)
         etTargetFacePx = findViewById(R.id.etTargetFacePx)
@@ -147,6 +151,8 @@ class MainActivity : AppCompatActivity() {
         etMaxFrames.setText(prefs.getInt(KEY_MAX, d.maxFrames).toString())
         etThreshold.setText(prefs.getFloat(KEY_TH, d.femaleThreshold).toString())
         etPadding.setText(prefs.getFloat(KEY_PAD, d.paddingRatio).toString())
+        etGenderPadding.setText(prefs.getFloat(KEY_GPAD, d.genderPaddingRatio).toString())
+        etMaxYaw.setText(prefs.getFloat(KEY_YAW, d.maxYawDeg).toString())
         etMinFace.setText(prefs.getInt(KEY_MIN, d.minFacePx).toString())
         etQuality.setText(prefs.getInt(KEY_Q, d.jpegQuality).toString())
         etTargetFacePx.setText(prefs.getInt(KEY_TPX, d.targetFacePx).toString())
@@ -164,6 +170,8 @@ class MainActivity : AppCompatActivity() {
             femaleThreshold = etThreshold.text.toString().toFloatOrNull() ?: 0.5f,
             femaleIndex = if (chkFemaleIndex1.isChecked) 1 else 0,
             paddingRatio = etPadding.text.toString().toFloatOrNull() ?: 0.15f,
+            genderPaddingRatio = etGenderPadding.text.toString().toFloatOrNull() ?: 0.20f,
+            maxYawDeg = etMaxYaw.text.toString().toFloatOrNull() ?: 30f,
             minFacePx = etMinFace.text.toString().toIntOrNull() ?: 96,
             jpegQuality = etQuality.text.toString().toIntOrNull() ?: 95,
             format = if (chkPng.isChecked) OutputFormat.PNG else OutputFormat.JPEG,
@@ -175,6 +183,7 @@ class MainActivity : AppCompatActivity() {
         prefs.edit()
             .putInt(KEY_STEP, cfg.frameStep).putInt(KEY_MAX, cfg.maxFrames)
             .putFloat(KEY_TH, cfg.femaleThreshold).putFloat(KEY_PAD, cfg.paddingRatio)
+            .putFloat(KEY_GPAD, cfg.genderPaddingRatio).putFloat(KEY_YAW, cfg.maxYawDeg)
             .putInt(KEY_MIN, cfg.minFacePx).putInt(KEY_Q, cfg.jpegQuality)
             .putInt(KEY_TPX, cfg.targetFacePx).putInt(KEY_IDX, cfg.femaleIndex)
             .putBoolean(KEY_PNG, chkPng.isChecked).putBoolean(KEY_HQ, chkHQ.isChecked)
@@ -255,6 +264,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 withContext(Dispatchers.Main) {
                     log("完成：扫描 ${stats.processed} 帧，检出 ${stats.faces} 张脸，保存女性 ${stats.saved} 张；自动跳过无人脸 ${stats.noFace} 帧")
+                    log("判定明细：判男 ${stats.maleRejected}、不确定 ${stats.uncertain}、侧脸 ${stats.badPose}")
                     log("耗时 %.1f 秒".format(Locale.US, stats.elapsedMs / 1000.0))
                     log("输出：${stats.outputPath}")
                     if (stats.diagnostic.isNotEmpty()) log(stats.diagnostic)
@@ -292,6 +302,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_MAX = "max"
         private const val KEY_TH = "threshold"
         private const val KEY_PAD = "padding"
+        private const val KEY_GPAD = "genderPadding"
+        private const val KEY_YAW = "maxYaw"
         private const val KEY_MIN = "minface"
         private const val KEY_Q = "quality"
         private const val KEY_IDX = "femaleIndex"
